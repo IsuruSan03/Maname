@@ -1,0 +1,150 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Ticket Scanner</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="api.js"></script>
+<style>
+  body { margin:0; padding:16px; font-family:system-ui,sans-serif; max-width:440px; margin-inline:auto; }
+  input, button, label.btn { box-sizing:border-box; width:100%; padding:14px; margin:6px 0; font-size:17px; border-radius:8px; border:1px solid #888; }
+  button, label.btn { display:block; text-align:center; background:#1d4ed8; color:#fff; border:0; cursor:pointer; }
+  video { width:100%; border-radius:8px; background:#000; }
+  #result { padding:28px 16px; border-radius:8px; color:#fff; text-align:center; font-size:18px; }
+  #result b { display:block; font-size:30px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<h2>Entrance check-in</h2>
+<p id="msg" role="alert"></p>
+
+<form id="loginView">
+  <input id="name" placeholder="Your name" required>
+  <input id="password" type="password" placeholder="Password" required>
+  <button>Log in</button>
+</form>
+
+<div id="scanView" hidden>
+  <div id="result" hidden></div>
+  <button id="nextBtn" hidden>Scan next ticket</button>
+  <div id="inputs">
+    <video id="video" playsinline muted hidden></video>
+    <label class="btn">Take photo of QR code
+      <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+    </label>
+    <form id="manual">
+      <input id="code" placeholder="Or type ticket number (TKT-...)" required>
+      <button>Check ticket</button>
+    </form>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+let token = '', busy = false;
+
+function call(fn, args, done) {
+  $('msg').textContent = 'Please wait...';
+  google.script.run
+    .withSuccessHandler(result => { $('msg').textContent = ''; done(result); })
+    .withFailureHandler(error => {
+      busy = false;
+      if (error.message.includes('SESSION_EXPIRED')) {
+        token = '';
+        $('scanView').hidden = true;
+        $('loginView').hidden = false;
+        $('msg').textContent = 'Session expired. Log in again.';
+      } else {
+        $('msg').textContent = error.message + ' Try again.';
+      }
+    })[fn](...args);
+}
+
+function check(code) {
+  if (busy || !token) return;
+  busy = true; // stays true until "Scan next", so one ticket is not read twice
+  call('checkTicket', [token, code], r => {
+    $('result').replaceChildren();
+    const title = document.createElement('b');
+    title.textContent = r.title;
+    $('result').append(title, r.detail);
+    $('result').style.background = r.ok ? '#15803d' : '#b91c1c';
+    $('result').hidden = $('nextBtn').hidden = false;
+    $('inputs').hidden = true;
+    if (navigator.vibrate) navigator.vibrate(r.ok ? 100 : [200, 100, 200]);
+  });
+}
+
+function decode(source, width, height) {
+  const scale = Math.min(1, 1000 / Math.max(width, height));
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const found = jsQR(image.data, image.width, image.height);
+  return found && found.data;
+}
+
+// Live camera. Some browsers block it inside Apps Script; the photo button still works.
+function startCamera() {
+  if (!navigator.mediaDevices) return;
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    .then(stream => {
+      const video = $('video');
+      video.srcObject = stream;
+      video.hidden = false;
+      video.play();
+      setInterval(() => {
+        if (busy || !token || !video.videoWidth) return;
+        const code = decode(video, video.videoWidth, video.videoHeight);
+        if (code) check(code);
+      }, 300);
+    })
+    .catch(() => {});
+}
+
+$('photo').onchange = event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    const code = decode(img, img.width, img.height);
+    URL.revokeObjectURL(img.src);
+    if (code) check(code);
+    else $('msg').textContent = 'No QR code found. Move closer and take the photo again.';
+  };
+  img.src = URL.createObjectURL(file);
+  event.target.value = '';
+};
+
+$('manual').onsubmit = event => {
+  event.preventDefault();
+  check($('code').value);
+};
+
+$('nextBtn').onclick = () => {
+  $('result').hidden = $('nextBtn').hidden = true;
+  $('inputs').hidden = false;
+  $('code').value = '';
+  // short pause so the previous QR code can be moved away
+  setTimeout(() => { busy = false; }, 1500);
+};
+
+$('loginView').onsubmit = event => {
+  event.preventDefault();
+  call('login', [$('name').value, $('password').value], result => {
+    token = result;
+    busy = false;
+    $('password').value = '';
+    $('loginView').hidden = true;
+    $('scanView').hidden = false;
+    if (!$('video').srcObject) startCamera();
+  });
+};
+</script>
+</body>
+</html>
